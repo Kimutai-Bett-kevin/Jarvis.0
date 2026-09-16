@@ -1,0 +1,13 @@
+[Unit]
+Description=Auto-restart jarvis.service when its code changes
+After=jarvis.service
+
+[Service]
+Type=simple
+User=logan
+ExecStart=/bin/bash /home/logan/jarvis/watch_and_restart.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+# Allows the auto-reload watcher to restart Jarvis without a password
+# prompt. Scoped to exactly these two commands — nothing else is granted.
+logan ALL=(root) NOPASSWD: /usr/bin/systemctl restart jarvis.service
+logan ALL=(root) NOPASSWD: /usr/bin/systemctl restart jarvis-tunnel.service
