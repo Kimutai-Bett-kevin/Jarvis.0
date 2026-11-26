@@ -232,12 +232,12 @@ def execute_project_file_write(payload: dict, conversation_id: str | None, task_
     project = get_authorized_project(payload.get("project_id", ""))
     task = conversation_store.get_task(conversation_id, task_id) if conversation_id and task_id else None
     workspace_path = pathlib.Path(payload.get("workspace_path", "")).resolve(strict=False)
-    if (not project or not task or not task["workspace_path"]
-            or task["project_id"] != project["id"]
-            or task["workspace_path"] != str(workspace_path)
+    if (not project
             or project["root_path"] != payload.get("authorized_root")
             or pathlib.Path(payload.get("project_root", "")).resolve(strict=False) != workspace_path
-            or not project_workspaces.validate_workspace(project["root_path"], str(workspace_path), task["branch_name"])):
+            or not _workspace_still_authorized(
+                project, task, str(workspace_path), project["root_path"], (task or {}).get("branch_name")
+            )):
         return "The selected project is no longer authorized; nothing was written."
     try:
         root, parts = _project_write_parts(str(workspace_path), payload.get("relative_path"))
@@ -359,8 +359,17 @@ GDL_PG_USER = "postgres"
 GDL_PG_DB = "postgres"
 
 # Defense in depth: even though the system prompt tells the model this tool
-# is for read-only work only, this check enforces it structurally — a
+# is for read-only work only, these checks enforce it structurally — a
 # mutating statement is rejected here regardless of what the model intends.
+#
+# ALLOWED_STATEMENT_RE is the primary gate: an allowlist of the read-only
+# statement verbs Postgres has, so a mutating construct this file's author
+# didn't think to list is rejected by default instead of silently slipping
+# through a keyword blacklist. WRITE_KEYWORDS_RE stays as an extra check for
+# writes buried inside an otherwise-allowed statement (e.g. a CTE that calls
+# a mutating function). PGOPTIONS below is the real backstop either way:
+# Postgres itself refuses any write once default_transaction_read_only=on.
+ALLOWED_STATEMENT_RE = re.compile(r"^(select|explain|show|with)\b", re.I)
 WRITE_KEYWORDS_RE = re.compile(
     r"\b(insert|update|delete|drop|alter|truncate|grant|revoke|create|"
     r"copy|merge|vacuum|reindex|refresh\s+materialized|"
@@ -396,11 +405,21 @@ def query_gdl_database(sql: str) -> dict:
     no staging, no confirmation needed, since write statements are rejected
     below before anything executes."""
     stripped = sql.strip()
-    if stripped.startswith("\\") and not ALLOWED_META_RE.match(stripped):
+    if stripped.startswith("\\"):
+        if not ALLOWED_META_RE.match(stripped):
+            return {
+                "error": (
+                    "Rejected: only the schema-describing psql meta-commands "
+                    "(\\d, \\dt, \\d+ <table>, \\l, ...) are allowed here, one per call."
+                )
+            }
+    elif not ALLOWED_STATEMENT_RE.match(stripped):
         return {
             "error": (
-                "Rejected: only the schema-describing psql meta-commands "
-                "(\\d, \\dt, \\d+ <table>, \\l, ...) are allowed here, one per call."
+                "Rejected: this tool only runs SELECT/EXPLAIN/SHOW/WITH "
+                "statements. Use run_shell_command instead for anything "
+                "that writes — that path requires the user's explicit "
+                "confirmation."
             )
         }
     if WRITE_KEYWORDS_RE.search(sql):
@@ -930,6 +949,31 @@ def get_authorized_project(project_id: str) -> dict | None:
     return next((project for project in authorized_projects() if project["id"] == project_id), None)
 
 
+def _workspace_still_authorized(
+    project: dict | None,
+    task: dict | None,
+    workspace_path: str | None,
+    source_root: str | None,
+    branch_name: str | None,
+) -> bool:
+    """True iff `workspace_path` is still this task's approved, valid worktree.
+
+    Checks that the task is bound to `project` and still points at
+    `workspace_path`, that `project`'s own root matches the expected
+    `source_root`, and that the worktree itself (branch, linked gitdir)
+    still validates. Used at every point that stages or executes an action
+    scoped to an isolated task workspace, so a future tightening of this
+    check only needs to happen here.
+    """
+    if not project or not task or not workspace_path:
+        return False
+    if task["project_id"] != project["id"] or task["workspace_path"] != workspace_path:
+        return False
+    if source_root is not None and project["root_path"] != source_root:
+        return False
+    return project_workspaces.validate_workspace(source_root or project["root_path"], workspace_path, branch_name)
+
+
 def apply_project_default_directory(tool_name: str, tool_input: dict, project: dict | None) -> dict:
     """Bind shell commands to the selected project, including explicit cwd requests."""
     if tool_name == "prepare_task_workspace":
@@ -1096,10 +1140,10 @@ def run_tool(name: str, tool_input: dict, conversation_id: str = "legacy", task_
         project_root = tool_input.get("_project_root")
         project = get_authorized_project(project_id) if isinstance(project_id, str) else None
         task = conversation_store.get_task(conversation_id, task_id) if task_id else None
-        if (not project or not task or not task["workspace_path"]
-                or task["project_id"] != project["id"]
-                or task["workspace_path"] != str(pathlib.Path(project_root or "").resolve(strict=False))
-                or not project_workspaces.validate_workspace(project["root_path"], task["workspace_path"], task["branch_name"])):
+        resolved_workspace = str(pathlib.Path(project_root or "").resolve(strict=False))
+        if not _workspace_still_authorized(
+            project, task, resolved_workspace, (project or {}).get("root_path"), (task or {}).get("branch_name")
+        ):
             return {"error": "Select an authorized project before proposing project-file edits."}
         project = {**project, "authorized_root": project["root_path"], "root_path": project_root,
                    "workspace_path": project_root}
@@ -1145,9 +1189,9 @@ def run_tool(name: str, tool_input: dict, conversation_id: str = "legacy", task_
             if task_id and additional_roots:
                 task = conversation_store.get_task(conversation_id, task_id)
                 project = get_authorized_project(project_id) if isinstance(project_id, str) else None
-                if (not task or not project or task["workspace_path"] != additional_roots[0]
-                        or task["project_id"] != project["id"] or project["root_path"] != source_root
-                        or not project_workspaces.validate_workspace(source_root, task["workspace_path"], task["branch_name"])):
+                if not _workspace_still_authorized(
+                    project, task, additional_roots[0], source_root, (task or {}).get("branch_name")
+                ):
                     return {"error": "The task's isolated workspace is unavailable or unauthorized."}
             prepared = shell_policy.prepare_command(command, working_directory, additional_roots)
         except shell_policy.CommandPolicyError as e:
@@ -1312,12 +1356,9 @@ def execute_pending_action(action: dict) -> str:
                 task = conversation_store.get_task(conversation_id, task_id) if conversation_id and task_id else None
                 project = get_authorized_project(payload.get("project_id", ""))
                 workspace_path = additional_roots[0] if len(additional_roots) == 1 else None
-                if (not task or not project or task["project_id"] != project["id"]
-                        or task["workspace_path"] != workspace_path
-                        or project["root_path"] != payload.get("source_root")
-                        or not project_workspaces.validate_workspace(
-                            project["root_path"], workspace_path, task["branch_name"]
-                        )):
+                if not _workspace_still_authorized(
+                    project, task, workspace_path, payload.get("source_root"), (task or {}).get("branch_name")
+                ):
                     return "The task's isolated workspace is unavailable or unauthorized; the command did not run."
             prepared = shell_policy.prepare_command(
                 command,
