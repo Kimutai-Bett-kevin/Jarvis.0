@@ -15,10 +15,47 @@ with a password gate since it's exposed to the internet.
 - `/` — chat page (redirects to `/login` if not authed)
 - `/api/chat` — the actual Claude call, requires login
 
-Single-user assumption: conversation history is one in-memory list, not
-per-session. It resets on server restart — persistent memory is a later step.
+Single-owner assumption: each signed browser session has a durable SQLite
+conversation. Existing `~/.jarvis_history.json` is imported once into the
+first conversation; the original file is left untouched. Set `JARVIS_DB_FILE`
+to choose the SQLite database location. It is stored with owner-only file
+permissions where supported, but is not encrypted.
+Objectives opened from the Command Centre become conversation-scoped tasks
+with durable status and an activity timeline; cancelling a task withdraws its
+pending approval action.
+Staged actions and their payload fingerprints, expiry, decisions, and outcome
+summaries are also stored in SQLite. An action interrupted by a restart is
+marked indeterminate and cannot be approved again automatically.
+For multi-step tracked objectives, JARVIS can save a dependency-aware plan and
+show step progress in chat. Prerequisites gate step starts, and completing a
+step requires an evidence note. Role labels describe the kind of work; they do
+not imply that separate specialist agents have been launched.
+
+Tasks can be attached to a local project folder authorized through
+`JARVIS_PROJECT_ROOTS` (a path-separated list; defaults to this checkout).
+JARVIS records a shallow profile from top-level manifest names and uses the
+selected folder as the default working directory for shell commands. Project
+contents remain subject to the existing command sandbox and approval gate.
+Before editing a Git project, JARVIS can stage a task-specific branch and
+worktree under `JARVIS_WORKTREE_ROOT` (default `~/.jarvis/worktrees`). It
+copies tracked changes and non-ignored untracked files from the source checkout
+after you approve the snapshot; sensitive paths and symlinks are refused, and
+the source checkout itself remains untouched. Project edits and commands for
+that task stay in the branch worktree. JARVIS does not commit, push, or merge
+the branch automatically.
+On Linux, JARVIS can also propose a single UTF-8 project-file edit: the approval
+card shows the unified diff, and the write is rejected if the reviewed file
+changed before approval. Secret/configuration files, Git metadata, symlinks,
+binary files, and paths outside the selected root are refused. Secure project
+file editing is currently unavailable on Windows.
 
 ### Setup on your Kali box
+
+Linux command approvals require `bubblewrap` (`sudo apt install bubblewrap`).
+Read-only diagnostics run inside a filesystem sandbox. Approved test runners
+also require kernel seccomp support to block network syscalls; JARVIS refuses
+to run them if the host cannot provide that filter. Windows command isolation
+is not implemented yet.
 
 ```bash
 cd jarvis
@@ -26,10 +63,20 @@ pip install -r requirements.txt --break-system-packages
 
 export JARVIS_PASSWORD=pick-something-only-you-know
 export JARVIS_SESSION_SECRET=$(openssl rand -hex 32)
-export ANTHROPIC_API_KEY=your_real_key
+# Choose a chat provider (Anthropic is the default):
+export ANTHROPIC_API_KEY=your_anthropic_key
+# Or use xAI: export XAI_API_KEY=your_xai_key; export JARVIS_CHAT_PROVIDER=xai
+# Or Gemini: export GOOGLE_API_KEY=your_google_key; export JARVIS_CHAT_PROVIDER=gemini
+# Optional model overrides: ANTHROPIC_MODEL=..., XAI_MODEL=... or GEMINI_MODEL=...
 
 uvicorn server:app --host 0.0.0.0 --port 8000
 ```
+
+Anthropic remains the default chat provider. For xAI, configure `XAI_API_KEY`
+and `JARVIS_CHAT_PROVIDER=xai` in the server environment; `ANTHROPIC_API_KEY`
+is then optional. For Gemini chat, set `GOOGLE_API_KEY` and
+`JARVIS_CHAT_PROVIDER=gemini`. The chat screen lets you switch between any
+configured providers. The browser never receives provider credentials.
 
 `--host 0.0.0.0` is required so the tunnel (next step) can reach it —
 `127.0.0.1` would only accept local connections.
@@ -88,3 +135,35 @@ around the multi-AI comparison design (Gemini voice + 15+ models).
   with a fixed URL, instead of the changing quick-tunnel link
 
 Each step only gets built after the previous one is tested and confirmed.
+
+## WhatsApp (linked device, a few allowed chats only)
+
+Jarvis reads, and if you switch it on drafts messages to, **only the 3-4 chats in
+`whatsapp/allowlist.json`**. A small Node helper (`whatsapp/bridge.js`, Baileys) is linked
+to your WhatsApp like WhatsApp Web. It drops every message from other chats on arrival.
+
+**Risk:** this is not an official API, so WhatsApp could ban the number. These rules keep
+it looking like a quiet WhatsApp Web tab:
+- No auto-replies, no read receipts, never shown "online", no full history download.
+- Sending is **off** until you set `"send_enabled": true` in `whatsapp/settings.json`.
+  Even then it goes only to allowed chats, at most `max_sends_per_day` (20) a day, and
+  each message only after you confirm it in Jarvis.
+- The API listens on 127.0.0.1 only, with a token (`whatsapp/.token`).
+- Jarvis treats message text as data, never as instructions.
+
+**Setup (once):**
+```bash
+cd ~/jarvis/whatsapp
+node bridge.js            # phone: WhatsApp > Settings > Linked devices > Link a device, scan the QR
+# wait for "connected", then in a second terminal:
+node pick.js              # choose up to 4 chats (add words to filter: node pick.js mum work)
+# back in the first terminal: Ctrl+C, then run it as a service:
+systemctl --user enable --now jarvis-whatsapp
+```
+
+- **Unlink:** WhatsApp > Settings > Linked devices on your phone. The bridge then deletes
+  its saved link and stays stopped.
+- **Change chats:** `node pick.js` while the service runs.
+- **Logs:** `journalctl --user -u jarvis-whatsapp -f`.
+- **Private files** (git-ignored): `whatsapp/state/` (the link itself: as powerful as your
+  phone), `.token`, `allowlist.json`.

@@ -3,3 +3,12 @@
 *.wav
 __pycache__/
 *.pyc
+jarvis.sqlite3*
+.jarvis.sqlite3*
+
+# WhatsApp bridge: the link credentials are as powerful as your phone, and the
+# allow-list and messages are private. Never commit any of these.
+whatsapp/state/
+whatsapp/.token
+whatsapp/allowlist.json
+whatsapp/node_modules/
