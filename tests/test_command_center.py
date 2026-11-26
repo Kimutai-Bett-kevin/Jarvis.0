@@ -313,6 +313,30 @@ class CommandCentreTests(unittest.TestCase):
             self.assertIn("changed after review", message)
             self.assertEqual((root / "src" / "module.py").read_text(), "changed elsewhere\n")
 
+    def test_gdl_database_query_rejects_anything_not_an_allowed_read_statement(self):
+        with patch("server.subprocess.run") as run:
+            run.return_value = types.SimpleNamespace(stdout="ok\n", stderr="", returncode=0)
+            with patch.object(server, "_load_gdl_env", return_value={"PG_PASS": "x"}):
+                for blocked in (
+                    "DELETE FROM ops.returns",
+                    "  drop table ops.returns;  ",
+                    "BEGIN; SELECT 1; COMMIT;",
+                    "\\! rm -rf /",
+                ):
+                    result = server.query_gdl_database(blocked)
+                    self.assertIn("error", result, blocked)
+                    run.assert_not_called()
+                for allowed in ("select 1", "  EXPLAIN select 1", "WITH x AS (SELECT 1) SELECT * FROM x", "\\dt"):
+                    result = server.query_gdl_database(allowed)
+                    self.assertNotIn("error", result, allowed)
+                    run.assert_called()
+                    run.reset_mock()
+                # A read-only-shaped statement with a mutating call buried inside
+                # still gets caught by the keyword check, not just the backstop.
+                result = server.query_gdl_database("WITH x AS (SELECT pg_terminate_backend(1)) SELECT * FROM x")
+                self.assertIn("error", result)
+                run.assert_not_called()
+
     def test_overview_reports_configuration_flags_without_credentials(self):
         with patch.dict(
             os.environ,
