@@ -810,12 +810,24 @@ class CommandCentreTests(unittest.TestCase):
         self.assertNotIn("secret-value", result["output"])
 
     def test_read_only_project_commands_run_inside_bubblewrap(self):
-        project_root = Path(__file__).resolve().parents[1]
-        with patch.dict(os.environ, {"JARVIS_PROJECT_ROOTS": str(project_root)}):
-            prepared = server.shell_policy.prepare_command("git status --short")
-            result = server.shell_policy.execute_prepared(prepared)
+        # Use a disposable repo, not the live ~/jarvis checkout: the latter
+        # is a moving target under active development/test runs and can
+        # transiently show unrelated noise in `git status`.
+        with tempfile.TemporaryDirectory(prefix="jarvis-sandbox-project-") as directory:
+            project_root = Path(directory)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(project_root)], check=True)
+            subprocess.run(["git", "-C", str(project_root), "config", "user.name", "JARVIS tests"], check=True)
+            subprocess.run(["git", "-C", str(project_root), "config", "user.email", "jarvis-tests@example.invalid"], check=True)
+            (project_root / "committed.py").write_text("print('committed')\n")
+            subprocess.run(["git", "-C", str(project_root), "add", "committed.py"], check=True)
+            subprocess.run(["git", "-C", str(project_root), "commit", "-qm", "baseline"], check=True)
+            (project_root / "untracked.py").write_text("print('untracked')\n")
+
+            with patch.dict(os.environ, {"JARVIS_PROJECT_ROOTS": str(project_root)}):
+                prepared = server.shell_policy.prepare_command("git status --short")
+                result = server.shell_policy.execute_prepared(prepared)
         self.assertEqual(result["exit_code"], 0, result["output"])
-        self.assertIn("server.py", result["output"])
+        self.assertIn("untracked.py", result["output"])
 
     def test_read_only_sandbox_cannot_write_into_the_project(self):
         with tempfile.TemporaryDirectory(prefix="jarvis-project-") as project:
