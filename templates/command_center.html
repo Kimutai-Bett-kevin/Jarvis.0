@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1018">
+  <title>JARVIS · Command Centre</title>
+  <link rel="stylesheet" href="/static/jarvis.css">
+  <script src="/static/command_center.js" defer></script>
+</head>
+<body class="command-shell">
+  <aside class="app-sidebar">
+    <a class="brand" href="/" aria-label="JARVIS Command Centre">
+      <span class="brand-mark">J</span><span>JARVIS</span>
+    </a>
+    <nav class="primary-nav" aria-label="Main navigation">
+      <a href="/" class="nav-link" aria-current="page"><span class="nav-icon">⌂</span><span>Command Centre</span></a>
+      <a href="/chat" class="nav-link"><span class="nav-icon">◉</span><span>AI Chat</span></a>
+    </nav>
+    <div class="sidebar-foot"><span class="online-dot"></span><span>Private workspace</span></div>
+  </aside>
+
+  <main class="command-main">
+    <header class="command-header">
+      <div><span class="eyebrow">JARVIS / HOME</span><h1>Command Centre</h1></div>
+      <span class="header-indicator" id="runtime-status"><i class="online-dot"></i> Checking status…</span>
+    </header>
+
+    <section class="welcome-panel" aria-labelledby="welcome-title">
+      <div class="welcome-copy">
+        <span class="eyebrow accent-label">YOUR ENGINEERING PARTNER</span>
+        <h2 id="welcome-title">What are we building today?</h2>
+        <p>Describe the outcome. JARVIS can help inspect projects, investigate problems, and prepare changes for your review.</p>
+        <form class="objective-form" action="/chat" method="get">
+          <label class="sr-only" for="objective">Describe a task for JARVIS</label>
+          <textarea id="objective" name="prompt" rows="2" required placeholder="e.g. Inspect my project and explain its structure…"></textarea>
+          <label class="project-picker-label" for="command-project">Project context</label>
+          <select id="command-project" name="project_id" class="project-picker-select"><option value="">No project selected</option></select>
+          <button class="primary-action" type="submit"><span>Open workspace</span><span aria-hidden="true">↗</span></button>
+        </form>
+        <p class="approval-note"><span aria-hidden="true">◇</span> Commands and external messages wait for your approval.</p>
+        <a class="mobile-voice-link" href="/chat?voice=1"><span aria-hidden="true">◉</span> Open voice chat</a>
+      </div>
+      <a class="voice-orb" href="/chat?voice=1" aria-label="Open JARVIS voice controls">
+        <span class="orb-ring orb-ring-outer"></span>
+        <span class="orb-ring orb-ring-inner"></span>
+        <span class="orb-core">J</span>
+        <span class="orb-caption">VOICE CHAT</span>
+      </a>
+    </section>
+
+    <section class="quick-actions" aria-labelledby="quick-actions-title">
+      <div class="section-heading"><div><span class="eyebrow">QUICK START</span><h2 id="quick-actions-title">Choose a starting point</h2></div></div>
+      <div class="action-grid">
+        <a class="action-card" href="/chat?prompt=Inspect%20my%20current%20project%20and%20summarize%20its%20structure%2C%20stack%2C%20and%20important%20commands.">
+          <span class="action-icon">⌘</span><span class="action-copy"><strong>Inspect a project</strong><small>Map its structure and setup</small></span><span class="card-arrow" aria-hidden="true">↗</span>
+        </a>
+        <a class="action-card" href="/chat?prompt=Help%20me%20investigate%20a%20bug.%20Ask%20for%20the%20project%20and%20error%20details%20you%20need%2C%20then%20propose%20a%20reproducible%20plan.">
+          <span class="action-icon">⌕</span><span class="action-copy"><strong>Investigate a bug</strong><small>Start with evidence and a plan</small></span><span class="card-arrow" aria-hidden="true">↗</span>
+        </a>
+        <a class="action-card" href="/chat?prompt=Help%20me%20plan%20a%20software%20feature.%20Ask%20for%20the%20goal%2C%20constraints%2C%20and%20acceptance%20criteria%2C%20then%20give%20me%20a%20clear%20implementation%20plan.">
+          <span class="action-icon">◇</span><span class="action-copy"><strong>Plan a feature</strong><small>Turn an idea into clear steps</small></span><span class="card-arrow" aria-hidden="true">↗</span>
+        </a>
+      </div>
+    </section>
+
+    <section class="overview-grid" aria-label="Current JARVIS status">
+      <article class="status-panel">
+        <div class="panel-heading"><div><span class="eyebrow">CURRENT SESSION</span><h2>Work in progress</h2></div><span class="panel-symbol">◷</span></div>
+        <div class="session-stats">
+          <div><strong id="message-count">—</strong><span>messages in this conversation</span></div>
+          <div><strong id="approval-count">—</strong><span>action awaiting your review</span></div>
+        </div>
+        <p id="approval-detail" class="panel-footnote">Checking pending approvals…</p>
+      </article>
+
+      <article class="status-panel">
+        <div class="panel-heading"><div><span class="eyebrow">PROJECT ACCESS</span><h2>Connected tools</h2></div><span class="panel-symbol">⌘</span></div>
+        <ul class="connection-list">
+          <li><span><i class="status-dot" id="chat-dot"></i>AI chat</span><span id="chat-connection" class="connection-value">Checking…</span></li>
+          <li><span><i class="status-dot" id="voice-dot"></i>Voice services</span><span id="voice-connection" class="connection-value">Checking…</span></li>
+          <li><span><i class="status-dot" id="github-dot"></i>GitHub</span><span id="github-connection" class="connection-value">Checking…</span></li>
+          <li><span><i class="status-dot" id="email-dot"></i>Email</span><span id="email-connection" class="connection-value">Checking…</span></li>
+        </ul>
+        <p class="panel-footnote">Connection status shows local configuration; it does not send a test request.</p>
+      </article>
+    </section>
+
+    <section class="tasks-panel" aria-labelledby="task-list-title">
+      <div class="section-heading"><div><span class="eyebrow">PERSISTED WORK</span><h2 id="task-list-title">Recent tasks</h2></div><span class="panel-footnote">Task events are saved with this conversation.</span></div>
+      <ul id="task-list" class="task-list"><li class="task-empty">Loading tasks…</li></ul>
+    </section>
+
+    <section class="tasks-panel devices-panel" aria-labelledby="devices-title">
+      <div class="section-heading"><div><span class="eyebrow">LOCAL AGENT</span><h2 id="devices-title">Paired devices</h2></div><button class="secondary-action" id="create-pairing" type="button">Pair a device</button></div>
+      <p class="panel-footnote">Pairing lets a device report its connection status. It does not grant remote command execution.</p>
+      <div id="pairing-instructions" class="pairing-instructions" hidden aria-live="polite"></div>
+      <ul id="device-list" class="device-list"><li class="task-empty">Loading devices…</li></ul>
+      <p id="device-error" class="device-error" role="status" hidden></p>
+    </section>
+
+    <section class="project-callout" aria-label="Project selection">
+      <span class="project-mark">⌂</span>
+      <div><span class="eyebrow">PROJECT ACCESS</span><h2 id="project-summary-title">No authorized projects found</h2><p id="project-summary-copy">Configure JARVIS_PROJECT_ROOTS to authorize local folders for project context.</p></div>
+      <a class="secondary-action" href="/chat?prompt=List%20the%20GitHub%20repositories%20available%20to%20JARVIS%2C%20if%20GitHub%20is%20configured.%20If%20not%2C%20tell%20me%20what%20connection%20setup%20is%20needed.">Find a repository <span aria-hidden="true">→</span></a>
+    </section>
+
+    <footer class="command-footer"><span>JARVIS · Supervised by you</span><span id="model-label">Model status loads with this session</span></footer>
+  </main>
+</body>
+</html>
