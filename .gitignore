@@ -12,3 +12,7 @@ whatsapp/state/
 whatsapp/.token
 whatsapp/allowlist.json
 whatsapp/node_modules/
+
+# Generated chat-output files (JARVIS writes these at runtime).
+outputs/*
+!outputs/.gitkeep
