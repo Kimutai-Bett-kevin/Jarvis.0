@@ -1,0 +1,19 @@
+[Unit]
+Description=Jarvis WhatsApp bridge (linked device, allow-listed chats only)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/logan/jarvis/whatsapp
+ExecStart=/usr/bin/node bridge.js
+# exit 2 = unlinked from the phone: stay stopped until re-linked by hand
+RestartPreventExitStatus=2
+Restart=always
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
