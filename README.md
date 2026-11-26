@@ -123,18 +123,34 @@ tunnel — worth doing once this step is confirmed working, not before.
 Once all of these pass, report back and we restructure Step 3 onward
 around the multi-AI comparison design (Gemini voice + 15+ models).
 
-## Roadmap (ahead, not built yet)
+## Roadmap
 
-- Step 3: second model (Gemini or GPT) + basic side-by-side compare
-- Step 4: reconciliation logic when models agree/disagree
-- Step 5: scale to a configurable list of N models
-- Step 6: voice in/out (Gemini voice)
-- Step 7: first real tool + execution gated on model agreement
-- Step 8: persistent memory (currently resets on restart)
-- Step 9 (optional, once Step 2 is proven): permanent Cloudflare tunnel
-  with a fixed URL, instead of the changing quick-tunnel link
+- Step 3: second model (Gemini or xAI) — DONE. `/chat` has a provider picker
+  (Anthropic/xAI/Gemini); switching mid-conversation keeps history. Basic
+  side-by-side compare (one prompt, multiple providers, shown together) is
+  not built yet.
+- Step 4: reconciliation logic when models agree/disagree — not built.
+- Step 5: scale to a configurable list of N models — the provider registry
+  is already open-ended (`model_gateway.py`); only Anthropic/xAI/Gemini are
+  wired into `/chat` so far.
+- Step 6: voice in/out (Gemini voice) — DONE. Push-to-talk, a continuous
+  "Go Live" hands-free mode, and now background wake-word listening
+  ("Hey JARVIS"): say the phrase (with or without the command attached) to
+  wake it from passive listening; it goes back to passive after one command
+  or a 7s timeout. Browser speech recognition (Chrome/Edge) detects
+  utterance boundaries; Gemini does STT/TTS.
+- Step 7: first real tool + execution gated on model agreement — the
+  sandboxed shell/project-file execution engine (bubblewrap + seccomp,
+  approval-gated) is built; gating on cross-model agreement specifically is
+  not.
+- Step 8: persistent memory — DONE. SQLite-backed conversations, tasks,
+  staged actions, and device pairing all survive a restart.
+- Step 9 (optional): permanent Cloudflare tunnel with a fixed URL, instead
+  of the changing quick-tunnel link — not built.
 
-Each step only gets built after the previous one is tested and confirmed.
+Each step was built after the previous one was tested and confirmed, though
+several ended up landing out of order (voice and persistence before the
+multi-model compare/reconciliation work, for instance).
 
 ## WhatsApp (linked device, a few allowed chats only)
 

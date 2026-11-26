@@ -1455,6 +1455,7 @@ CHAT_PAGE = """
       <input id="msg" name="message" placeholder="Ask JARVIS to help with a task..." autocomplete="off" aria-label="Message JARVIS">
       <button type="button" id="mic" class="icon-btn" title="Push to talk" aria-label="Push to talk">🎤</button>
       <button type="button" id="live" class="icon-btn" title="Start voice conversation" aria-label="Start voice conversation">🔴</button>
+      <button type="button" id="wake" class="icon-btn" title="Listen for &quot;Hey JARVIS&quot;" aria-label="Toggle wake-word listening">🗣️</button>
       <button class="send-btn" title="Send message" aria-label="Send message">➤</button>
     </div>
     <p class="composer-hint">JARVIS will ask before running commands or sending messages.</p>
@@ -1468,6 +1469,7 @@ const providerSelect = document.getElementById('provider-select');
 const projectSelect = document.getElementById('project-select');
 const micBtn = document.getElementById('mic');
 const liveBtn = document.getElementById('live');
+const wakeBtn = document.getElementById('wake');
 const approvalCard = document.getElementById('approval-card');
 const approvalTitle = document.getElementById('approval-title');
 const approvalDetails = document.getElementById('approval-details');
@@ -1809,6 +1811,10 @@ function interruptSpeech() {
 let voiceMode = false;    // true when the current message was sent by voice, not typed
 let liveSession = false;  // true while continuous "Go Live" mode is on
 let recognition = null;
+let wakeSession = false;  // true while background "Hey JARVIS" listening is on
+let wakeRecognition = null;
+let awaitingWakeCommand = false;  // true once the wake phrase fired, until the command arrives
+let wakeCommandTimeout = null;
 let isSpeaking = false;   // true while Jarvis's own reply is playing
 let awaitingReply = false; // true from send until Jarvis's reply TEXT is done
 
@@ -1819,6 +1825,7 @@ async function autoPlayAndResume(text) {
   isSpeaking = true;
   awaitingReply = false;  // text is done; entering "speaking" phase now
   if (liveSession) startRecognition();  // ensure we're listening during playback
+  if (wakeSession) startWakeRecognition();
   try {
     await playText(text);
   } catch (err) {
@@ -1827,6 +1834,7 @@ async function autoPlayAndResume(text) {
   }
   isSpeaking = false;
   if (liveSession) startRecognition();
+  if (wakeSession) startWakeRecognition();
 }
 
 form.addEventListener('submit', async (e) => {
@@ -1869,6 +1877,7 @@ form.addEventListener('submit', async (e) => {
     append('jarvis', '[error] request failed');
     awaitingReply = false;
     if (liveSession) startRecognition();
+    if (wakeSession) startWakeRecognition();
     return;
   }
 
@@ -2055,9 +2064,24 @@ function startRecognition() {
   }
 }
 
+function stopWakeSession(message) {
+  wakeSession = false;
+  wakeBtn.textContent = '🗣️';
+  wakeBtn.classList.remove('active');
+  awaitingWakeCommand = false;
+  if (wakeCommandTimeout) { clearTimeout(wakeCommandTimeout); wakeCommandTimeout = null; }
+  if (wakeRecognition) {
+    wakeRecognition.onend = null;
+    wakeRecognition.stop();
+    wakeRecognition = null;
+  }
+  if (message) append('jarvis', message);
+}
+
 liveBtn.addEventListener('click', async () => {
   liveSession = !liveSession;
   if (liveSession) {
+    if (wakeSession) stopWakeSession('[wake-word listening stopped — live session takes over]');
     liveBtn.textContent = '⏹';
     liveBtn.classList.add('active');
     micBtn.disabled = true;
@@ -2076,6 +2100,112 @@ liveBtn.addEventListener('click', async () => {
     isSpeaking = false;
     awaitingReply = false;
     append('jarvis', '[live session stopped]');
+  }
+});
+
+// --- "Hey JARVIS" wake-word listening: background only while explicitly
+// enabled (never on by default). Unlike Live, this stays passive — it
+// ignores everything it hears until the wake phrase, then treats the rest
+// of that utterance (or, if none, the next one) as a single command and
+// goes back to passive listening. ---
+const WAKE_PHRASE_RE = /\\bhey,?\\s*jarvis\\b[,:]?\\s*/i;
+const WAKE_COMMAND_TIMEOUT_MS = 7000;
+
+function startWakeRecognition() {
+  if (!wakeSession || (awaitingReply && !isSpeaking)) return;
+  if (wakeRecognition) return;  // already listening
+
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    append('jarvis', '[error] this browser does not support wake-word listening (try Chrome or Edge)');
+    wakeSession = false;
+    wakeBtn.textContent = '🗣️';
+    wakeBtn.classList.remove('active');
+    return;
+  }
+
+  wakeRecognition = new SpeechRecognition();
+  wakeRecognition.continuous = true;
+  wakeRecognition.interimResults = false;
+  wakeRecognition.lang = 'en-US';
+
+  wakeRecognition.onresult = (event) => {
+    const result = event.results[event.results.length - 1];
+    if (!result.isFinal) return;
+    const transcript = result[0].transcript.trim();
+    if (!transcript) return;
+
+    let command = null;
+    if (awaitingWakeCommand) {
+      command = transcript;
+    } else {
+      const match = transcript.match(WAKE_PHRASE_RE);
+      if (!match) return;  // not the wake phrase — stay passive, keep listening
+      const trailing = transcript.slice(match.index + match[0].length).trim();
+      if (trailing) {
+        command = trailing;
+      } else {
+        // Woke with no command attached — give one more turn to say it.
+        awaitingWakeCommand = true;
+        append('jarvis', '[listening — go ahead]');
+        if (wakeCommandTimeout) clearTimeout(wakeCommandTimeout);
+        wakeCommandTimeout = setTimeout(() => {
+          if (awaitingWakeCommand) {
+            awaitingWakeCommand = false;
+            append('jarvis', '[no command heard — back to listening for "Hey JARVIS"]');
+          }
+        }, WAKE_COMMAND_TIMEOUT_MS);
+        return;
+      }
+    }
+
+    awaitingWakeCommand = false;
+    if (wakeCommandTimeout) { clearTimeout(wakeCommandTimeout); wakeCommandTimeout = null; }
+    if (isSpeaking) {
+      interruptSpeech();
+      isSpeaking = false;
+    }
+
+    wakeRecognition.onend = null;  // this stop is intentional, don't auto-restart it
+    const r = wakeRecognition;
+    wakeRecognition = null;
+    r.stop();
+
+    input.value = command;
+    voiceMode = true;
+    awaitingReply = true;
+    form.requestSubmit();
+  };
+
+  wakeRecognition.onerror = (event) => {
+    if (event.error === 'no-speech' || event.error === 'aborted') return;  // benign
+    console.error('wake recognition error:', event.error);
+  };
+
+  wakeRecognition.onend = () => {
+    wakeRecognition = null;
+    if (wakeSession && !(awaitingReply && !isSpeaking)) {
+      startWakeRecognition();
+    }
+  };
+
+  try {
+    wakeRecognition.start();
+  } catch (e) {
+    // already running — fine, ignore
+  }
+}
+
+wakeBtn.addEventListener('click', async () => {
+  wakeSession = !wakeSession;
+  if (wakeSession) {
+    if (liveSession) liveBtn.click();  // mutually exclusive — stop live first
+    wakeBtn.textContent = '⏹';
+    wakeBtn.classList.add('active');
+    append('jarvis', '[listening for "Hey JARVIS" in the background]');
+    startWakeRecognition();
+  } else {
+    stopWakeSession('[wake-word listening stopped]');
   }
 });
 
