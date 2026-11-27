@@ -126,10 +126,14 @@ around the multi-AI comparison design (Gemini voice + 15+ models).
 ## Roadmap
 
 - Step 3: second model (Gemini or xAI) — DONE. `/chat` has a provider picker
-  (Anthropic/xAI/Gemini); switching mid-conversation keeps history. Basic
-  side-by-side compare (one prompt, multiple providers, shown together) is
-  not built yet.
-- Step 4: reconciliation logic when models agree/disagree — not built.
+  (Anthropic/xAI/Gemini); switching mid-conversation keeps history. The ⚖️
+  button next to it sends one prompt to every configured provider in
+  parallel and shows the answers side by side (a one-off comparison, not
+  part of the tracked conversation).
+- Step 4: reconciliation logic when models agree/disagree — DONE as part of
+  the ⚖️ compare feature: one of the responding providers reconciles the
+  others' answers into an AGREE/PARTIAL/CONFLICT verdict with a short
+  summary of what differs.
 - Step 5: scale to a configurable list of N models — the provider registry
   is already open-ended (`model_gateway.py`); only Anthropic/xAI/Gemini are
   wired into `/chat` so far.
