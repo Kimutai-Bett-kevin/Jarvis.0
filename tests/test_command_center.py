@@ -13,7 +13,7 @@ import types
 import unittest
 import base64
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -336,6 +336,51 @@ class CommandCentreTests(unittest.TestCase):
                 result = server.query_gdl_database("WITH x AS (SELECT pg_terminate_backend(1)) SELECT * FROM x")
                 self.assertIn("error", result)
                 run.assert_not_called()
+
+    def test_github_pull_request_tools_require_a_token_and_parse_the_api_shape(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_TOKEN", None)
+            self.assertIn("error", server.list_github_pull_requests("org/repo"))
+            self.assertIn("error", server.get_github_pull_request("org/repo", 1))
+
+        def fake_response(payload, is_json=True):
+            body = json.dumps(payload).encode() if is_json else payload.encode()
+            cm = MagicMock()
+            cm.read.return_value = body
+            cm.__enter__.return_value = cm
+            cm.__exit__.return_value = False
+            return cm
+
+        list_payload = [{
+            "number": 7, "title": "Fix the thing", "user": {"login": "someone"},
+            "state": "open", "draft": False, "base": {"ref": "main"}, "head": {"ref": "fix-branch"},
+            "updated_at": "2026-01-01T00:00:00Z", "html_url": "https://github.com/org/repo/pull/7",
+        }]
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "t"}), patch("urllib.request.urlopen", return_value=fake_response(list_payload)):
+            result = server.list_github_pull_requests("org/repo")
+        self.assertEqual(result["pull_requests"][0]["number"], 7)
+        self.assertEqual(result["pull_requests"][0]["author"], "someone")
+
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "t"}):
+            self.assertIn("error", server.list_github_pull_requests("org/repo", state="bogus"))
+
+        pr_payload = {
+            "title": "Fix the thing", "user": {"login": "someone"}, "state": "open", "draft": False,
+            "base": {"ref": "main"}, "head": {"ref": "fix-branch"}, "mergeable": True,
+            "additions": 10, "deletions": 2, "changed_files": 1, "body": "does the fix",
+            "html_url": "https://github.com/org/repo/pull/7",
+        }
+        comments_payload = [{"user": {"login": "reviewer"}, "path": "a.py", "line": 5, "body": "nit: typo"}]
+        responses = [
+            fake_response(pr_payload),
+            fake_response("diff --git a/a.py b/a.py\n+added line\n", is_json=False),
+            fake_response(comments_payload),
+        ]
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "t"}), patch("urllib.request.urlopen", side_effect=responses):
+            result = server.get_github_pull_request("org/repo", 7)
+        self.assertEqual(result["title"], "Fix the thing")
+        self.assertIn("added line", result["diff"])
+        self.assertEqual(result["review_comments"][0]["author"], "reviewer")
 
     def test_overview_reports_configuration_flags_without_credentials(self):
         with patch.dict(

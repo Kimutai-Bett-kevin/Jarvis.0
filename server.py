@@ -589,6 +589,92 @@ def list_github_repos() -> dict:
     return {"repos": repos, "your_username": "Kimutai-Bett-kevin"}
 
 
+GITHUB_DIFF_MAX_CHARS = 8000
+
+
+def list_github_pull_requests(repo_full_name: str, state: str = "open") -> dict:
+    """List a repo's pull requests (open by default). Read-only,
+    auto-executes. Use get_github_pull_request for one PR's full diff and
+    review comments."""
+    if state not in {"open", "closed", "all"}:
+        return {"error": "state must be 'open', 'closed', or 'all'"}
+    raw, err = _github_request(
+        f"https://api.github.com/repos/{repo_full_name}/pulls"
+        f"?state={state}&sort=updated&direction=desc&per_page=30"
+    )
+    if err:
+        return {"error": err}
+    data = json.loads(raw)
+    pulls = [
+        {
+            "number": pr["number"],
+            "title": pr["title"],
+            "author": pr["user"]["login"],
+            "state": "draft" if pr.get("draft") else pr["state"],
+            "base": pr["base"]["ref"],
+            "head": pr["head"]["ref"],
+            "updated_at": pr["updated_at"],
+            "url": pr["html_url"],
+        }
+        for pr in data
+    ]
+    return {"repo": repo_full_name, "state": state, "pull_requests": pulls}
+
+
+def get_github_pull_request(repo_full_name: str, number: int) -> dict:
+    """Fetch one pull request's details, unified diff, and existing review
+    comments — everything needed to understand what changed and what's
+    already been said about it before proposing a review. Read-only,
+    auto-executes. Never post a review or merge from here; that always goes
+    through the usual staged/approved action path."""
+    raw, err = _github_request(f"https://api.github.com/repos/{repo_full_name}/pulls/{number}")
+    if err:
+        return {"error": err}
+    pr = json.loads(raw)
+
+    diff_raw, diff_err = _github_request(
+        f"https://api.github.com/repos/{repo_full_name}/pulls/{number}",
+        accept="application/vnd.github.v3.diff",
+    )
+    diff = diff_raw.decode("utf-8", errors="replace") if diff_raw else f"[diff unavailable: {diff_err}]"
+    if len(diff) > GITHUB_DIFF_MAX_CHARS:
+        diff = diff[:GITHUB_DIFF_MAX_CHARS] + "\n\n[... diff truncated]"
+
+    comments_raw, comments_err = _github_request(
+        f"https://api.github.com/repos/{repo_full_name}/pulls/{number}/comments?per_page=30"
+    )
+    review_comments = []
+    if comments_raw:
+        review_comments = [
+            {
+                "author": c["user"]["login"],
+                "path": c["path"],
+                "line": c.get("line") or c.get("original_line"),
+                "body": c["body"][:1000],
+            }
+            for c in json.loads(comments_raw)
+        ]
+
+    return {
+        "repo": repo_full_name,
+        "number": number,
+        "title": pr["title"],
+        "author": pr["user"]["login"],
+        "state": "draft" if pr.get("draft") else pr["state"],
+        "base": pr["base"]["ref"],
+        "head": pr["head"]["ref"],
+        "mergeable": pr.get("mergeable"),
+        "additions": pr.get("additions"),
+        "deletions": pr.get("deletions"),
+        "changed_files": pr.get("changed_files"),
+        "body": (pr.get("body") or "")[:2000],
+        "url": pr["html_url"],
+        "diff": diff,
+        "review_comments": review_comments,
+        "review_comments_error": comments_err,
+    }
+
+
 LEARNED_KNOWLEDGE_FILE = KNOWLEDGE_DIR / "learned_facts.md"
 
 
@@ -722,6 +808,40 @@ TOOLS = [
                 "path": {"type": "string", "description": "subfolder path, omit for repo root"},
             },
             "required": ["repo_full_name"],
+        },
+    },
+    {
+        "name": "list_github_pull_requests",
+        "description": (
+            "List a repo's pull requests (open by default). Read-only, "
+            "executes immediately. Follow up with get_github_pull_request "
+            "for one PR's full diff and existing review comments."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "repo_full_name": {"type": "string", "description": "e.g. 'Kimutai-Bett-kevin/jarvis'"},
+                "state": {"type": "string", "enum": ["open", "closed", "all"], "description": "defaults to 'open'"},
+            },
+            "required": ["repo_full_name"],
+        },
+    },
+    {
+        "name": "get_github_pull_request",
+        "description": (
+            "Fetch one pull request's details, unified diff, and existing "
+            "review comments — everything needed to review it or explain "
+            "what changed. Read-only, executes immediately. Posting a "
+            "review or merging always goes through the usual staged/"
+            "approved action path, never this tool."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "repo_full_name": {"type": "string", "description": "e.g. 'Kimutai-Bett-kevin/jarvis'"},
+                "number": {"type": "integer", "description": "the pull request number"},
+            },
+            "required": ["repo_full_name", "number"],
         },
     },
     {
@@ -1094,6 +1214,12 @@ def run_tool(name: str, tool_input: dict, conversation_id: str = "legacy", task_
 
     if name == "list_github_repo_files":
         return list_github_repo_files(tool_input["repo_full_name"], tool_input.get("path", ""))
+
+    if name == "list_github_pull_requests":
+        return list_github_pull_requests(tool_input["repo_full_name"], tool_input.get("state", "open"))
+
+    if name == "get_github_pull_request":
+        return get_github_pull_request(tool_input["repo_full_name"], tool_input["number"])
 
     if name == "write_file":
         return write_file(tool_input["filename"], tool_input["content"])
