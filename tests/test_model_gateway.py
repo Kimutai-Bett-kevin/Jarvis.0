@@ -2,6 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import model_gateway
 
@@ -141,6 +142,67 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertEqual(events[1]["tool_calls"], [{"id": "g1", "name": "lookup", "input": {"q": "one"}}])
         self.assertIs(interactions.kwargs["store"], False)
         self.assertIs(interactions.kwargs["stream"], True)
+
+
+class CompareTests(unittest.TestCase):
+    ENV = {"ANTHROPIC_API_KEY": "a", "XAI_API_KEY": "x", "GOOGLE_API_KEY": "g"}
+
+    def test_compare_skips_unconfigured_providers_and_runs_the_rest(self):
+        env = {"XAI_API_KEY": "x"}  # only xai configured
+        fake_xai = unittest.mock.Mock(return_value="xai answer")
+        with patch.dict(model_gateway.COMPARE_CALLERS, {"xai": fake_xai}):
+            result = model_gateway.compare("question", ["anthropic", "xai", "gemini"], environ=env)
+        fake_xai.assert_called_once()
+        self.assertEqual(len(result["answers"]), 1)
+        self.assertEqual(result["answers"][0]["provider"], "xai")
+        self.assertEqual(result["answers"][0]["text"], "xai answer")
+        self.assertIsNone(result["reconciliation"])  # only one answer -- nothing to reconcile
+
+    def test_compare_returns_an_error_when_nothing_is_configured(self):
+        result = model_gateway.compare("question", ["anthropic"], environ={})
+        self.assertEqual(result["answers"], [])
+        self.assertIn("error", result)
+
+    def test_compare_records_a_per_provider_failure_without_losing_the_others(self):
+        fakes = {
+            "anthropic": unittest.mock.Mock(return_value="claude answer"),
+            "xai": unittest.mock.Mock(side_effect=RuntimeError("boom")),
+        }
+        with patch.dict(model_gateway.COMPARE_CALLERS, fakes):
+            result = model_gateway.compare("question", ["anthropic", "xai"], environ=self.ENV)
+        by_provider = {a["provider"]: a for a in result["answers"]}
+        self.assertEqual(by_provider["anthropic"]["text"], "claude answer")
+        self.assertIn("boom", by_provider["xai"]["error"])
+        self.assertIsNone(result["reconciliation"])  # only one successful answer
+
+    def test_compare_reconciles_two_or_more_successful_answers(self):
+        def fake_claude(prompt, model=None):
+            if "reconciling answers" in prompt:
+                return "AGREE: both say the sky is blue."
+            return "the sky is blue"
+
+        fakes = {
+            "anthropic": unittest.mock.Mock(side_effect=fake_claude),
+            "gemini": unittest.mock.Mock(return_value="the sky appears blue"),
+        }
+        with patch.dict(model_gateway.COMPARE_CALLERS, fakes):
+            result = model_gateway.compare("why is the sky blue?", ["anthropic", "gemini"], environ=self.ENV)
+        self.assertEqual(len(result["answers"]), 2)
+        self.assertEqual(result["reconciliation"]["verdict"], "AGREE")
+        self.assertIn("blue", result["reconciliation"]["summary"])
+
+    def test_compare_reconciliation_failure_does_not_drop_the_answers(self):
+        # configured[0] (the reconciler) is "anthropic" for this provider
+        # order, so its first call is its own answer and its second call
+        # is the reconciliation pass.
+        fakes = {
+            "anthropic": unittest.mock.Mock(side_effect=["answer one", RuntimeError("reconciler down")]),
+            "gemini": unittest.mock.Mock(return_value="answer two"),
+        }
+        with patch.dict(model_gateway.COMPARE_CALLERS, fakes):
+            result = model_gateway.compare("q", ["anthropic", "gemini"], environ=self.ENV)
+        self.assertEqual(len(result["answers"]), 2)
+        self.assertIn("error", result["reconciliation"])
 
 
 if __name__ == "__main__":

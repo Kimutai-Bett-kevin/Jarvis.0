@@ -85,6 +85,8 @@ OUTPUT_DIR = pathlib.Path(
 )
 MAX_FILE_CONTENT_CHARS = 500_000  # ~500KB of text, generous for an HTML mockup
 MAX_PROJECT_WRITE_CHARS = 100_000
+MAX_COMPARE_MESSAGE_CHARS = 4_000
+COMPARE_PROVIDER_IDS = ("anthropic", "xai", "gemini")
 
 ALLOWED_OUTPUT_EXTENSIONS = {".html", ".md", ".txt", ".css", ".js", ".json", ".svg"}
 
@@ -1456,9 +1458,10 @@ CHAT_PAGE = """
       <button type="button" id="mic" class="icon-btn" title="Push to talk" aria-label="Push to talk">🎤</button>
       <button type="button" id="live" class="icon-btn" title="Start voice conversation" aria-label="Start voice conversation">🔴</button>
       <button type="button" id="wake" class="icon-btn" title="Listen for &quot;Hey JARVIS&quot;" aria-label="Toggle wake-word listening">🗣️</button>
+      <button type="button" id="compare" class="icon-btn" title="Compare every configured model's answer" aria-label="Compare models">⚖️</button>
       <button class="send-btn" title="Send message" aria-label="Send message">➤</button>
     </div>
-    <p class="composer-hint">JARVIS will ask before running commands or sending messages.</p>
+    <p class="composer-hint">JARVIS will ask before running commands or sending messages. The ⚖️ button asks every configured model the same question, side by side — a one-off comparison, not part of this conversation.</p>
   </form>
 </main>
 <script>
@@ -1470,6 +1473,7 @@ const projectSelect = document.getElementById('project-select');
 const micBtn = document.getElementById('mic');
 const liveBtn = document.getElementById('live');
 const wakeBtn = document.getElementById('wake');
+const compareBtn = document.getElementById('compare');
 const approvalCard = document.getElementById('approval-card');
 const approvalTitle = document.getElementById('approval-title');
 const approvalDetails = document.getElementById('approval-details');
@@ -2209,6 +2213,44 @@ wakeBtn.addEventListener('click', async () => {
   }
 });
 
+// --- Compare: roadmap Step 3/4. One prompt, every configured provider,
+// side by side, plus a reconciliation verdict. Not part of the tracked
+// conversation or any task -- a standalone, one-off comparison. ---
+compareBtn.addEventListener('click', async () => {
+  const text = input.value.trim();
+  if (!text) { input.focus(); return; }
+  append('you', '[compare] ' + text);
+  input.value = '';
+  compareBtn.disabled = true;
+  try {
+    const res = await fetch('/api/chat/compare', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: text})
+    });
+    if (res.status === 401) { window.location = '/login'; return; }
+    const data = await res.json();
+    if (!res.ok) {
+      append('jarvis', '[compare error] ' + (data.detail || 'request failed'));
+      return;
+    }
+    const lines = data.answers.map(answer => answer.text !== undefined
+      ? `--- ${answer.name} (${answer.model}) ---\n${answer.text}`
+      : `--- ${answer.name} ---\n[error] ${answer.error}`);
+    if (data.reconciliation) {
+      if (data.reconciliation.error) {
+        lines.push(`--- Reconciliation ---\n[error] ${data.reconciliation.error}`);
+      } else {
+        lines.push(`--- Reconciliation (by ${data.reconciliation.by}): ${data.reconciliation.verdict} ---\n${data.reconciliation.summary}`);
+      }
+    }
+    append('jarvis', lines.join('\n\n'));
+  } catch (err) {
+    append('jarvis', '[compare error] ' + err.message);
+  }
+  compareBtn.disabled = false;
+});
+
 if (query.has('voice')) {
   append('jarvis', 'To try voice, tap the microphone for push-to-talk or the red button for a continuous conversation. Availability depends on browser microphone support and the configured speech service.');
   micBtn.focus();
@@ -2679,6 +2721,23 @@ def api_speak(payload: dict, _: None = Depends(require_login)):
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {e}")
     return Response(content=audio, media_type="audio/wav")
+
+
+@app.post("/api/chat/compare")
+def api_chat_compare(payload: dict, _: None = Depends(require_login)):
+    """Roadmap Step 3/4: one prompt, every configured provider, in parallel,
+    plus a reconciliation pass. Not part of any tracked conversation or
+    task -- a standalone comparison, with no tool use."""
+    raw_message = (payload or {}).get("message", "")
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        raise HTTPException(status_code=400, detail="message must be non-empty text")
+    message = raw_message.strip()
+    if len(message) > MAX_COMPARE_MESSAGE_CHARS:
+        raise HTTPException(status_code=400, detail=f"message too long (max {MAX_COMPARE_MESSAGE_CHARS} characters)")
+    result = model_gateway.compare(message, list(COMPARE_PROVIDER_IDS))
+    if result.get("error") and not result.get("answers"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
 
 
 @app.post("/api/chat")

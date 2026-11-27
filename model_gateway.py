@@ -4,6 +4,7 @@ Legacy `call_*` helpers below remain for isolated plain-text experiments.
 Production chat supports Anthropic, xAI Responses and Gemini Interactions.
 """
 
+import concurrent.futures
 import os
 import json
 from dataclasses import dataclass
@@ -353,6 +354,23 @@ def call_openai(prompt: str, model: str = "gpt-4o") -> str:
     return response.choices[0].message.content
 
 
+def call_xai(prompt: str, model: str | None = None) -> str:
+    """One-shot, non-streaming xAI call (OpenAI-compatible chat endpoint)."""
+    from openai import OpenAI
+
+    api_key = os.environ.get("XAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("XAI_API_KEY not set")
+
+    model = model or os.environ.get("XAI_MODEL", "grok-4.7")
+    client = OpenAI(api_key=api_key, base_url="https://api.x.ai/v1")
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return response.choices[0].message.content
+
+
 def call_openrouter_free(prompt: str, model: str | None = None) -> str:
     # Routed through OpenRouter instead of DeepSeek's own paid API, using a
     # free-tier model (no credits consumed on OpenRouter's side).
@@ -403,3 +421,86 @@ PROVIDERS = {
     # "gpt": call_openai,
     # "openrouter_free": call_openrouter_free,
 }
+
+# Roadmap Step 3/4: one-shot (no tools, no streaming, not persisted to any
+# conversation) fan-out to multiple providers for the same prompt, plus a
+# reconciliation pass. Deliberately separate from the main tool-using chat
+# loop in server.py -- this is for "what do multiple models say", not for
+# running a turn of the real conversation.
+COMPARE_CALLERS = {
+    "anthropic": call_claude,
+    "xai": call_xai,
+    "gemini": call_gemini,
+}
+RECONCILIATION_VERDICTS = {"AGREE", "PARTIAL", "CONFLICT"}
+
+
+def compare(prompt: str, provider_ids: list[str] | None = None, environ: Mapping[str, str] | None = None) -> dict:
+    """Send one prompt to several configured providers in parallel, then ask
+    one of the responding providers to reconcile where the answers agree,
+    partially agree, or conflict.
+
+    Returns {"answers": [...], "reconciliation": {...} | None}. Each answer
+    is {"provider", "name", "model", "text"} on success or {"provider",
+    "name", "error"} on failure. `reconciliation` is None when fewer than
+    two providers answered successfully.
+    """
+    env = os.environ if environ is None else environ
+    candidate_ids = provider_ids or list(COMPARE_CALLERS)
+    configured: list[tuple[str, ProviderDescriptor]] = []
+    for provider_id in candidate_ids:
+        if provider_id not in COMPARE_CALLERS:
+            continue
+        try:
+            configured.append((provider_id, resolve_provider(provider_id, env)))
+        except (ValueError, RuntimeError):
+            continue  # not a known/configured provider -- skip, don't fail the whole compare
+
+    if not configured:
+        return {
+            "answers": [],
+            "reconciliation": None,
+            "error": "None of the requested providers are configured: " + ", ".join(candidate_ids),
+        }
+
+    def run_one(provider_id: str, descriptor: ProviderDescriptor) -> dict:
+        caller = COMPARE_CALLERS[provider_id]
+        model = env.get(descriptor.model_env)
+        try:
+            text = caller(prompt, model) if model else caller(prompt)
+            return {"provider": provider_id, "name": descriptor.display_name, "model": model or "(default)", "text": text}
+        except Exception as exc:
+            return {"provider": provider_id, "name": descriptor.display_name, "error": str(exc)}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(configured)) as pool:
+        answers = [future.result() for future in [pool.submit(run_one, pid, d) for pid, d in configured]]
+
+    successful = [answer for answer in answers if "text" in answer]
+    reconciliation = None
+    if len(successful) >= 2:
+        reconciler_prompt = (
+            "You are reconciling answers from multiple AI models to the same question. "
+            "Start your reply with exactly one word -- AGREE, PARTIAL, or CONFLICT -- "
+            "then a colon, then a 2-4 sentence summary. AGREE means the answers "
+            "substantively match; PARTIAL means they mostly agree but differ in some "
+            "detail; CONFLICT means they give materially different answers. If CONFLICT "
+            "or PARTIAL, say specifically what differs.\n\n"
+            f"Question: {prompt}\n\n"
+            + "\n\n".join(f"--- {answer['name']} ---\n{answer['text']}" for answer in successful)
+        )
+        reconciler_id, reconciler_descriptor = configured[0]
+        try:
+            reconciler_model = env.get(reconciler_descriptor.model_env)
+            caller = COMPARE_CALLERS[reconciler_id]
+            text = (caller(reconciler_prompt, reconciler_model) if reconciler_model else caller(reconciler_prompt)).strip()
+            verdict, _, summary = text.partition(":")
+            verdict = verdict.strip().upper()
+            reconciliation = {
+                "by": reconciler_descriptor.display_name,
+                "verdict": verdict if verdict in RECONCILIATION_VERDICTS else "UNKNOWN",
+                "summary": summary.strip() or text,
+            }
+        except Exception as exc:
+            reconciliation = {"error": str(exc)}
+
+    return {"answers": answers, "reconciliation": reconciliation}

@@ -534,6 +534,33 @@ class CommandCentreTests(unittest.TestCase):
         self.assertEqual(providers["xai"]["model"], "grok-test")
         self.assertNotIn("private", repr(result))
 
+    def test_chat_compare_fans_out_to_configured_providers_and_reconciles(self):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "a", "GOOGLE_API_KEY": "g"}), patch.object(
+            server.model_gateway, "compare",
+            return_value={"answers": [{"provider": "anthropic", "name": "Anthropic", "model": "m", "text": "x"}],
+                          "reconciliation": None},
+        ) as fake_compare:
+            result = server.api_chat_compare({"message": "what's 2+2?"}, None)
+        fake_compare.assert_called_once()
+        called_message, called_providers = fake_compare.call_args[0]
+        self.assertEqual(called_message, "what's 2+2?")
+        self.assertEqual(set(called_providers), {"anthropic", "xai", "gemini"})
+        self.assertEqual(result["answers"][0]["provider"], "anthropic")
+
+    def test_chat_compare_rejects_empty_or_oversized_messages(self):
+        with self.assertRaises(server.HTTPException) as empty:
+            server.api_chat_compare({"message": "   "}, None)
+        self.assertEqual(empty.exception.status_code, 400)
+        with self.assertRaises(server.HTTPException) as oversized:
+            server.api_chat_compare({"message": "x" * (server.MAX_COMPARE_MESSAGE_CHARS + 1)}, None)
+        self.assertEqual(oversized.exception.status_code, 400)
+
+    def test_chat_compare_surfaces_a_no_providers_configured_error(self):
+        with patch.object(server.model_gateway, "compare", return_value={"answers": [], "error": "none configured"}):
+            with self.assertRaises(server.HTTPException) as exc:
+                server.api_chat_compare({"message": "hi"}, None)
+        self.assertEqual(exc.exception.status_code, 400)
+
     def test_task_routes_create_list_inspect_and_close_only_owned_tasks(self):
         first, second = "e" * 32, "f" * 32
         req = _request("/api/tasks", authenticated=True, conversation_id=first)
